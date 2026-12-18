@@ -15,7 +15,7 @@ _BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, _BASE_DIR)
 
 # [diag] เช็คว่า opencv ตัวไหนถูกติดตั้งจริงบนเซิร์ฟเวอร์ก่อน import cv2 -- ยืนยันแล้วว่าปัญหาคือ
-# mediapipe==0.10.14 ประกาศ dependency เป็น "opencv-contrib-python" (ตัวไม่ headless) ตรงๆ ในไฟล์
+# MediaPipe Face Mesh ประกาศ dependency เป็น "opencv-contrib-python" (ตัวไม่ headless) ตรงๆ ในไฟล์
 # requirements.txt ของมันเอง (ดู https://github.com/google-ai-edge/mediapipe/issues/6121 -- บั๊กที่ทีม
 # mediapipe ยังไม่แก้) ทำให้ตอน build บน Vercel ทั้ง 4 ตัวแปร (opencv-python, opencv-contrib-python,
 # opencv-python-headless, opencv-contrib-python-headless) ถูกติดตั้งพร้อมกัน แล้วเขียนทับไฟล์ cv2/
@@ -98,14 +98,17 @@ model = YOLO(os.path.join(_BASE_DIR, "models", "best.pt"))
 
 # 3b. ตั้งค่า Gemini AI สำหรับสร้างคำแนะนำการดูแลผิวแบบข้อความ (ไม่บังคับ -- ถ้ายังไม่ใส่ key
 #     แอปจะยังใช้งานได้ปกติทุกอย่าง แค่ช่องคำแนะนำ AI จะแจ้งว่ายังไม่ได้ตั้งค่า)
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY")
+GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+if (len(GEMINI_API_KEY) >= 2 and GEMINI_API_KEY[0] in ('"', "'")
+        and GEMINI_API_KEY[0] == GEMINI_API_KEY[-1]):
+    GEMINI_API_KEY = GEMINI_API_KEY[1:-1].strip()
 _gemini_client = None
 if GEMINI_API_KEY:
     try:
         from google import genai
         _gemini_client = genai.Client(api_key=GEMINI_API_KEY)
-    except Exception:
-        _gemini_client = None
+    except Exception as exc:
+        print(f"[gemini] client_init_failed ({type(exc).__name__})")
 
 GEMINI_MODEL = "gemini-3.1-flash-lite"
 
@@ -407,12 +410,14 @@ class AdviceRequest(BaseModel):
 #    แยกออกจาก /analyze-acne เพื่อให้ผลวิเคราะห์หลัก (รูปภาพ/เปอร์เซ็นต์) ออกมาให้ผู้ใช้เห็นได้ทันที
 #    โดยไม่ต้องรอ Gemini ตอบกลับ (ซึ่งอาจใช้เวลาหลายวินาที)
 @app.post("/get-advice")
-async def get_advice(payload: AdviceRequest):
+def get_advice(payload: AdviceRequest):
     if _gemini_client is None:
+        reason = "client_init_failed" if GEMINI_API_KEY else "missing_key"
+        print(f"[/get-advice] {reason}")
         return {
             "ai_enabled": False,
-            "advice": "ยังไม่ได้ตั้งค่า Gemini API key จึงยังไม่สามารถให้คำแนะนำจาก AI ได้ "
-                       "กรุณาใส่ค่า GEMINI_API_KEY ในไฟล์ .env (ดูตัวอย่างที่ .env.example) แล้วรีสตาร์ทเซิร์ฟเวอร์"
+            "error_code": reason,
+            "advice": "ระบบคำแนะนำ AI ยังไม่พร้อมใช้งาน กรุณาแจ้งผู้ดูแลระบบ"
         }
 
     prompt = f"""คุณคือผู้ช่วยให้คำแนะนำการดูแลผิวหน้าเบื้องต้น (ไม่ใช่แพทย์ผิวหนัง) กำลังสรุปผลตรวจสภาพผิวหน้าด้วยระบบ AI ให้ผู้ใช้ทั่วไปที่ไม่มีความรู้ทางการแพทย์เข้าใจง่าย
@@ -441,11 +446,19 @@ async def get_advice(payload: AdviceRequest):
         if not advice_text:
             raise ValueError("AI ไม่ได้ตอบข้อความกลับมา")
         return {"ai_enabled": True, "advice": advice_text}
-    except Exception as e:
-        # log รายละเอียด error เต็มๆ ไว้ฝั่งเซิร์ฟเวอร์เท่านั้น -- ไม่ส่ง str(e) กลับไปที่ client
-        # เพราะข้อความ error จาก Gemini SDK บางครั้งมีชิ้นส่วนของ API key/บัญชีปนอยู่ได้
-        print(f"[/get-advice] เรียก Gemini AI ไม่สำเร็จ: {e}")
-        return {
-            "ai_enabled": False,
-            "advice": "ไม่สามารถเชื่อมต่อ Gemini AI ได้ในขณะนี้ กรุณาลองใหม่อีกครั้งภายหลัง"
-        }
+    except Exception as exc:
+        # ห้ามบันทึกข้อความดิบจาก SDK เพราะอาจมีข้อมูลบัญชีหรือ API key
+        code = getattr(exc, "code", None)
+        reason = {
+            401: "auth_failed", 403: "access_denied",
+            404: "model_unavailable", 429: "rate_limited",
+        }.get(code, "request_failed")
+        if code == 400 and ("API_KEY_INVALID" in str(exc) or "api key not valid" in str(exc).lower()):
+            reason = "invalid_key"
+        print(f"[/get-advice] {reason} status={code if isinstance(code, int) else 'unknown'}")
+        message = "ไม่สามารถเชื่อมต่อ Gemini AI ได้ในขณะนี้ กรุณาลองใหม่ภายหลัง"
+        if reason == "rate_limited":
+            message = "ระบบคำแนะนำ AI ใช้โควตาครบแล้ว กรุณาลองใหม่ภายหลัง"
+        elif reason in {"invalid_key", "auth_failed", "access_denied", "model_unavailable"}:
+            message = "ระบบคำแนะนำ AI มีปัญหาการตั้งค่า กรุณาแจ้งผู้ดูแลระบบ"
+        return {"ai_enabled": False, "error_code": reason, "advice": message}

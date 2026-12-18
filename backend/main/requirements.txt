@@ -14,7 +14,7 @@ ultralytics
 # ใช้แทนการประมาณตำแหน่งด้วย Haar cascade + วงรีเดาสัดส่วนแบบเดิม (แม่นยำกว่ามาก ไม่ล้นไปโดนหู/พื้นหลัง)
 # ต้อง pin เวอร์ชันเก่าไว้เท่านั้น: เวอร์ชันใหม่ล่าสุดตัด legacy "solutions" API (mp.solutions.face_mesh)
 # ออกไปแล้ว ทำให้ AttributeError: module 'mediapipe' has no attribute 'solutions' ถ้าลงแบบไม่ระบุเวอร์ชัน
-mediapipe==0.10.14
+mediapipe==0.10.21
 # mediapipe ดึง opencv-contrib-python มาเป็น dependency ด้วยเสมอ (ไม่ได้ระบุเวอร์ชันเอง) ถ้าไม่ pin ตรงนี้
 # pip จะลงเวอร์ชันล่าสุด (5.x) มาทับ/ชนกับ opencv-python-headless<5 ด้านบน ทำให้ cv2.CascadeClassifier
 # หายไปอีกรอบ (ห้ามลง opencv-python และ opencv-contrib-python คนละเมเจอร์เวอร์ชันพร้อมกันเด็ดขาด ใช้ cv2
